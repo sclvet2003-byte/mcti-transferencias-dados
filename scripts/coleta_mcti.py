@@ -7,6 +7,9 @@ Coleta os instrumentos de repasse do MCTI no TransfereGov e grava, em dados/:
                       de parceria e de cooperação com órgão superior 24000 (MCTI),
                       pelos arquivos abertos do módulo de transferências discricionárias
                       (antigo SICONV). Inclui as unidades vinculadas: veja a coluna Orgao.
+  orcamento.csv       Orçamento das ações do filtro no exercício atual (LOA, atualizado,
+                      empenhado, pago e saldos), por unidade orçamentária e grupo de despesa,
+                      pelo arquivo Orçamento da Despesa do Portal da Transparência (CGU).
   data_carga.txt      data da carga na fonte e data/hora desta coleta.
 
 Só dados públicos. Dados bancários e endereço do proponente não entram.
@@ -39,6 +42,8 @@ ARQUIVOS = ['siconv_programa', 'siconv_programa_proposta', 'siconv_proposta',
             'siconv_convenio', 'data_carga_siconv']
 PASTA = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'dados')
 UA = {'User-Agent': 'mcti-transferencias-dados'}
+URL_ORCAMENTO = ('https://dadosabertos-download.cgu.gov.br/PortalDaTransparencia/saida/'
+                 'orcamento-despesa/{ano}_OrcamentoDespesa.zip')
 
 
 # ---------------------------------------------------------------- utilidades
@@ -286,6 +291,68 @@ def coleta_discricionarias(pasta, nomes_acao):
     return regs, len(propostas), data_carga
 
 
+# ---------------------------------------------------------------- orçamento (LOA)
+COLUNAS_ORC = ['Exercicio', 'CodUO', 'UnidadeOrcamentaria', 'CodPrograma', 'Programa',
+               'AcaoOrcamentaria', 'DescricaoAcao', 'GND', 'GrupoDespesa',
+               'OrcamentoInicialLOA', 'OrcamentoAtualizado', 'Empenhado', 'Pago',
+               'SaldoAEmpenhar', 'EmpenhadoAPagar', 'PercEmpenhado', 'PercPago']
+
+
+def valor_br(v):
+    v = (v or '').strip()
+    return float(v.replace('.', '').replace(',', '.')) if v else 0.0
+
+
+def coleta_orcamento():
+    """Soma o Orçamento da Despesa do exercício atual (ou do anterior, no começo do ano,
+    enquanto o arquivo novo não sai) por UO, ação e grupo de despesa."""
+    ano = datetime.now(timezone(timedelta(hours=-3))).year
+    for exercicio in (ano, ano - 1):
+        destino = os.path.join(tempfile.mkdtemp(prefix='orc_'), 'orc.zip')
+        try:
+            with abre(URL_ORCAMENTO.format(ano=exercicio), timeout=300) as resp, open(destino, 'wb') as f:
+                f.write(resp.read())
+            break
+        except OSError:
+            continue
+    else:
+        raise OSError('arquivo do Orçamento da Despesa indisponível')
+
+    grupos = {}
+    with zipfile.ZipFile(destino) as z:
+        with z.open(z.namelist()[0]) as bruto:
+            for c in csv.reader(io.TextIOWrapper(bruto, encoding='latin-1', newline=''), delimiter=';'):
+                if len(c) < 25 or c[1] != COD_ORGAO_SUP:
+                    continue
+                acao = c[13].strip().upper()
+                if ACOES_FILTRO and acao not in ACOES_FILTRO:
+                    continue
+                chave = (c[0], c[5], c[11], acao, c[17])
+                g = grupos.setdefault(chave, {
+                    'Exercicio': c[0], 'CodUO': c[5], 'UnidadeOrcamentaria': c[6].strip(),
+                    'CodPrograma': c[11], 'Programa': c[12].strip(),
+                    'AcaoOrcamentaria': acao, 'DescricaoAcao': c[14].strip(),
+                    'GND': c[17], 'GrupoDespesa': c[18].strip(),
+                    'OrcamentoInicialLOA': 0.0, 'OrcamentoAtualizado': 0.0, 'Empenhado': 0.0, 'Pago': 0.0})
+                g['OrcamentoInicialLOA'] += valor_br(c[21])
+                g['OrcamentoAtualizado'] += valor_br(c[22])
+                g['Empenhado'] += valor_br(c[23])
+                g['Pago'] += valor_br(c[24])
+    regs = []
+    for g in grupos.values():
+        atual = g['OrcamentoAtualizado']
+        g['SaldoAEmpenhar'] = atual - g['Empenhado']
+        g['EmpenhadoAPagar'] = g['Empenhado'] - g['Pago']
+        g['PercEmpenhado'] = round(g['Empenhado'] / atual * 100, 1) if atual else ''
+        g['PercPago'] = round(g['Pago'] / atual * 100, 1) if atual else ''
+        for k in ('OrcamentoInicialLOA', 'OrcamentoAtualizado', 'Empenhado', 'Pago',
+                  'SaldoAEmpenhar', 'EmpenhadoAPagar'):
+            g[k] = round(g[k], 2)
+        regs.append(g)
+    regs.sort(key=lambda r: (r['AcaoOrcamentaria'], r['CodUO'], r['GND']))
+    return regs
+
+
 # ---------------------------------------------------------------- principal
 def main():
     pasta = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix='siconv_')
@@ -298,6 +365,14 @@ def main():
 
     grava_csv('teds.csv', COLUNAS_TED, teds)
     grava_csv('transferencias.csv', COLUNAS_TRANSF, transf)
+    # o orçamento vem de outra fonte (CGU): se ela falhar, os outros arquivos seguem
+    try:
+        orc = coleta_orcamento()
+        if orc:
+            grava_csv('orcamento.csv', COLUNAS_ORC, orc)
+        aviso_orc = f'orçamento: {len(orc)} linhas'
+    except (OSError, zipfile.BadZipFile) as erro:
+        aviso_orc = f'orçamento não atualizado ({erro}); arquivo anterior mantido'
     agora = datetime.now(timezone(timedelta(hours=-3))).strftime('%Y-%m-%d %H:%M')
     with open(os.path.join(PASTA, 'data_carga.txt'), 'w', encoding='utf-8') as f:
         f.write(f'coleta: {agora} (Brasília)\ncarga do SICONV na fonte: {data_carga}\n')
@@ -307,7 +382,7 @@ def main():
         por_tipo[r['Instrumento']] = por_tipo.get(r['Instrumento'], 0) + 1
     print(f'TEDs: {len(teds)} planos em {n_prog} programas | '
           f'discricionárias: {len(transf)} instrumentos de {n_prop} propostas {por_tipo} | '
-          f'carga na fonte: {data_carga}')
+          f'carga na fonte: {data_carga} | {aviso_orc}')
 
 
 if __name__ == '__main__':
