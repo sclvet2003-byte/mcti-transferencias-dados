@@ -152,8 +152,9 @@ def coleta_teds():
     acoes = {}
     for a in api_in('programa_acao_orcamentaria', 'id_programa', programas.keys()):
         lista = acoes.setdefault(a['id_programa'], [])
-        if a['tx_codigo_acao_orcamentaria'] not in [x[0] for x in lista]:
-            lista.append((a['tx_codigo_acao_orcamentaria'], (a['tx_descricao_acao_orcamentaria'] or '').strip()))
+        cod = (a['tx_codigo_acao_orcamentaria'] or '').strip().upper()
+        if cod and cod not in [x[0] for x in lista]:
+            lista.append((cod, (a['tx_descricao_acao_orcamentaria'] or '').strip()))
     termos = {}
     for t in api_in('termo_execucao', 'id_plano_acao', [p['id_plano_acao'] for p in planos]):
         termos.setdefault(t['id_plano_acao'], t)
@@ -232,7 +233,7 @@ def coleta_discricionarias(pasta, nomes_acao):
         prog = programas.get(prog_da_proposta.get(c['ID_PROPOSTA']), {})
         mod = prop['MODALIDADE'] or prog.get('MODALIDADE_PROGRAMA', '')
         acao_bruta = (prog.get('ACAO_ORCAMENTARIA') or '').strip()   # 8 caracteres: programa PPA + ação
-        acao = acao_bruta[4:] if len(acao_bruta) == 8 else acao_bruta
+        acao = (acao_bruta[4:] if len(acao_bruta) == 8 else acao_bruta).upper()
         regs.append({
             'Instrumento': NOME_MODALIDADE.get(mod, mod.capitalize() or 'Não informado'),
             'NrConvenio': c['NR_CONVENIO'],
@@ -279,7 +280,8 @@ def nomes_das_acoes():
     Quando uma ação teve mais de um nome ao longo dos anos, fica o mais frequente."""
     contagem = {}
     for a in api('programa_acao_orcamentaria', select='tx_codigo_acao_orcamentaria,tx_descricao_acao_orcamentaria'):
-        cod, desc = a['tx_codigo_acao_orcamentaria'], (a['tx_descricao_acao_orcamentaria'] or '').strip()
+        cod = (a['tx_codigo_acao_orcamentaria'] or '').strip().upper()
+        desc = (a['tx_descricao_acao_orcamentaria'] or '').strip()
         if cod and desc:
             contagem.setdefault(cod, {})
             contagem[cod][desc] = contagem[cod].get(desc, 0) + 1
