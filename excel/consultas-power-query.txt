@@ -61,3 +61,22 @@ let
     Tudo = Table.Combine({T2, D2})
 in
     Tudo
+
+
+// =====================================================================
+// Consulta 4: Orçamento (LOA) das ações do filtro no exercício atual
+// Fonte: Orçamento da Despesa do Portal da Transparência (CGU)
+// =====================================================================
+let
+    Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/orcamento.csv",
+    Fonte = Csv.Document(Web.Contents(Url), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = true]),
+    Tipos = Table.TransformColumnTypes(Cabecalho, {
+        {"Exercicio", Int64.Type},
+        {"OrcamentoInicialLOA", type number}, {"OrcamentoAtualizado", type number},
+        {"Empenhado", type number}, {"Pago", type number},
+        {"SaldoAEmpenhar", type number}, {"EmpenhadoAPagar", type number},
+        {"PercEmpenhado", type number}, {"PercPago", type number}
+    }, "en-US")
+in
+    Tipos
