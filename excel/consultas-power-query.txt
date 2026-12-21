@@ -1,0 +1,54 @@
+// =====================================================================
+// Consulta 1: TEDs  (cole no Editor Avançado de uma Consulta Nula)
+// Troque USUARIO/REPOSITORIO se o seu repositório tiver outro nome.
+// =====================================================================
+let
+    Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/teds.csv",
+    Fonte = Csv.Document(Web.Contents(Url), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = true]),
+    Tipos = Table.TransformColumnTypes(Cabecalho, {
+        {"AnoTED", Int64.Type}, {"IdPlanoAcao", Int64.Type}, {"AnoPlano", Int64.Type},
+        {"ValorTotal", type number}, {"ValorBeneficiarioEspecifico", type number},
+        {"ValorChamamentoPublico", type number},
+        {"VigenciaInicio", type date}, {"VigenciaFim", type date}, {"DataAssinatura", type date}
+    }, "en-US")
+in
+    Tipos
+
+
+// =====================================================================
+// Consulta 2: Transferências (convênios, contratos de repasse, termos de
+// fomento, colaboração, parceria e cooperação)
+// =====================================================================
+let
+    Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/transferencias.csv",
+    Fonte = Csv.Document(Web.Contents(Url), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = true]),
+    Tipos = Table.TransformColumnTypes(Cabecalho, {
+        {"DataAssinatura", type date}, {"DataPublicacao", type date},
+        {"VigenciaInicio", type date}, {"VigenciaFim", type date},
+        {"ValorGlobal", type number}, {"ValorRepasse", type number},
+        {"ValorContrapartida", type number}, {"ValorEmpenhado", type number},
+        {"ValorDesembolsado", type number}, {"ValorSaldoConta", type number},
+        {"QtdTA", Int64.Type}, {"QtdProrroga", Int64.Type}
+    }, "en-US")
+in
+    Tipos
+
+
+// =====================================================================
+// Consulta 3 (opcional): Todos os instrumentos numa tabela só
+// Requer as consultas 1 e 2 com os nomes "TEDs" e "Transferencias".
+// =====================================================================
+let
+    T = Table.SelectColumns(TEDs, {"Instrumento", "NumeroTED", "SiglaRecebedora", "UnidadeRecebedora",
+            "Programa", "Objeto", "SituacaoPlano", "ValorTotal", "VigenciaInicio", "VigenciaFim"}),
+    T2 = Table.RenameColumns(T, {{"NumeroTED", "Numero"}, {"SiglaRecebedora", "UF ou Sigla"},
+            {"UnidadeRecebedora", "Recebedor"}, {"SituacaoPlano", "Situacao"}, {"ValorTotal", "Valor"}}),
+    D = Table.SelectColumns(Transferencias, {"Instrumento", "NrConvenio", "UF", "Proponente",
+            "Programa", "Objeto", "Situacao", "ValorGlobal", "VigenciaInicio", "VigenciaFim"}),
+    D2 = Table.RenameColumns(D, {{"NrConvenio", "Numero"}, {"UF", "UF ou Sigla"},
+            {"Proponente", "Recebedor"}, {"ValorGlobal", "Valor"}}),
+    Tudo = Table.Combine({T2, D2})
+in
+    Tudo
