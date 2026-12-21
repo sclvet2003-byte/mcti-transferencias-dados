@@ -129,7 +129,8 @@ def grava_csv(nome, colunas, registros):
 # ---------------------------------------------------------------- TEDs
 COLUNAS_TED = ['Instrumento', 'NumeroTED', 'AnoTED', 'IdPlanoAcao', 'AnoPlano', 'SituacaoPlano',
                'SituacaoTermo', 'UnidadeDescentralizadora', 'SiglaRecebedora', 'UnidadeRecebedora',
-               'SiglaExecutora', 'CodigoPrograma', 'Programa', 'Objeto', 'ValorTotal',
+               'SiglaExecutora', 'CodigoPrograma', 'Programa', 'AcaoOrcamentaria', 'DescricaoAcao',
+               'Objeto', 'ValorTotal',
                'ValorBeneficiarioEspecifico', 'ValorChamamentoPublico', 'VigenciaInicio',
                'VigenciaFim', 'DataAssinatura', 'ProcessoSEI', 'NumeroNS']
 
@@ -148,6 +149,11 @@ def coleta_teds():
                            'sigla_unidade_responsavel_execucao,vl_total_plano_acao,vl_beneficiario_especifico,'
                            'vl_chamamento_publico,dt_inicio_vigencia,dt_fim_vigencia,tx_objeto_plano_acao,'
                            'tx_situacao_plano_acao,aa_ano_plano_acao,sq_instrumento,aa_instrumento')
+    acoes = {}
+    for a in api_in('programa_acao_orcamentaria', 'id_programa', programas.keys()):
+        lista = acoes.setdefault(a['id_programa'], [])
+        if a['tx_codigo_acao_orcamentaria'] not in [x[0] for x in lista]:
+            lista.append((a['tx_codigo_acao_orcamentaria'], (a['tx_descricao_acao_orcamentaria'] or '').strip()))
     termos = {}
     for t in api_in('termo_execucao', 'id_plano_acao', [p['id_plano_acao'] for p in planos]):
         termos.setdefault(t['id_plano_acao'], t)
@@ -170,6 +176,8 @@ def coleta_teds():
             'SiglaExecutora': pl['sigla_unidade_responsavel_execucao'],
             'CodigoPrograma': pr['tx_codigo_programa'],
             'Programa': (pr['tx_nome_programa'] or '').replace('\u200b', '').strip(),
+            'AcaoOrcamentaria': ' / '.join(a[0] for a in acoes.get(pl['id_programa'], [])),
+            'DescricaoAcao': ' / '.join(a[1] for a in acoes.get(pl['id_programa'], [])),
             'Objeto': (pl['tx_objeto_plano_acao'] or '').strip(),
             'ValorTotal': pl['vl_total_plano_acao'],
             'ValorBeneficiarioEspecifico': pl['vl_beneficiario_especifico'],
@@ -186,7 +194,7 @@ def coleta_teds():
 
 # ---------------------------------------------------------------- discricionárias
 COLUNAS_TRANSF = ['Instrumento', 'NrConvenio', 'NrProposta', 'Orgao', 'CodOrgao', 'CodPrograma',
-                  'Programa', 'Proponente', 'CNPJProponente', 'NaturezaJuridica', 'UF', 'Municipio',
+                  'Programa', 'AcaoOrcamentaria', 'DescricaoAcao', 'ProgramaPPA', 'Proponente', 'CNPJProponente', 'NaturezaJuridica', 'UF', 'Municipio',
                   'Objeto', 'Situacao', 'Subsituacao', 'InstrumentoAtivo', 'NrProcesso',
                   'DataAssinatura', 'DataPublicacao', 'VigenciaInicio', 'VigenciaFim',
                   'ValorGlobal', 'ValorRepasse', 'ValorContrapartida', 'ValorEmpenhado',
@@ -199,7 +207,7 @@ NOME_MODALIDADE = {
 }
 
 
-def coleta_discricionarias(pasta):
+def coleta_discricionarias(pasta, nomes_acao):
     propostas = {}
     for p in linhas_zip(pasta, 'siconv_proposta'):
         if p['COD_ORGAO_SUP'] == COD_ORGAO_SUP:
@@ -223,6 +231,8 @@ def coleta_discricionarias(pasta):
         vistos.add(c['NR_CONVENIO'])
         prog = programas.get(prog_da_proposta.get(c['ID_PROPOSTA']), {})
         mod = prop['MODALIDADE'] or prog.get('MODALIDADE_PROGRAMA', '')
+        acao_bruta = (prog.get('ACAO_ORCAMENTARIA') or '').strip()   # 8 caracteres: programa PPA + ação
+        acao = acao_bruta[4:] if len(acao_bruta) == 8 else acao_bruta
         regs.append({
             'Instrumento': NOME_MODALIDADE.get(mod, mod.capitalize() or 'Não informado'),
             'NrConvenio': c['NR_CONVENIO'],
@@ -231,6 +241,9 @@ def coleta_discricionarias(pasta):
             'CodOrgao': prop['COD_ORGAO'],
             'CodPrograma': prog.get('COD_PROGRAMA', ''),
             'Programa': prog.get('NOME_PROGRAMA', ''),
+            'AcaoOrcamentaria': acao,
+            'DescricaoAcao': nomes_acao.get(acao, 'Não informada na fonte' if acao == 'XXXX' else ''),
+            'ProgramaPPA': acao_bruta[:4] if len(acao_bruta) == 8 else '',
             'Proponente': prop['NM_PROPONENTE'],
             'CNPJProponente': prop['IDENTIF_PROPONENTE'],
             'NaturezaJuridica': prop['NATUREZA_JURIDICA'],
@@ -261,6 +274,18 @@ def coleta_discricionarias(pasta):
     return regs, len(propostas), data_carga
 
 
+def nomes_das_acoes():
+    """Código -> descrição das ações orçamentárias, a partir da tabela do módulo TED.
+    Quando uma ação teve mais de um nome ao longo dos anos, fica o mais frequente."""
+    contagem = {}
+    for a in api('programa_acao_orcamentaria', select='tx_codigo_acao_orcamentaria,tx_descricao_acao_orcamentaria'):
+        cod, desc = a['tx_codigo_acao_orcamentaria'], (a['tx_descricao_acao_orcamentaria'] or '').strip()
+        if cod and desc:
+            contagem.setdefault(cod, {})
+            contagem[cod][desc] = contagem[cod].get(desc, 0) + 1
+    return {c: max(d, key=d.get) for c, d in contagem.items()}
+
+
 # ---------------------------------------------------------------- principal
 def main():
     pasta = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix='siconv_')
@@ -269,7 +294,7 @@ def main():
 
     # tudo é coletado antes de gravar: se uma parte falhar, nenhum arquivo muda
     teds, n_prog = coleta_teds()
-    transf, n_prop, data_carga = coleta_discricionarias(pasta)
+    transf, n_prop, data_carga = coleta_discricionarias(pasta, nomes_das_acoes())
 
     grava_csv('teds.csv', COLUNAS_TED, teds)
     grava_csv('transferencias.csv', COLUNAS_TRANSF, transf)
