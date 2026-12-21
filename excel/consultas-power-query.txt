@@ -1,6 +1,7 @@
 // =====================================================================
 // Consulta 1: TEDs  (cole no Editor Avançado de uma Consulta Nula)
 // Troque USUARIO/REPOSITORIO se o seu repositório tiver outro nome.
+// Cada bloco é uma consulta separada: cole um de cada vez numa Consulta Nula.
 // =====================================================================
 let
     Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/teds.csv",
@@ -11,9 +12,13 @@ let
         {"ValorTotal", type number}, {"ValorBeneficiarioEspecifico", type number},
         {"ValorChamamentoPublico", type number},
         {"VigenciaInicio", type date}, {"VigenciaFim", type date}, {"DataAssinatura", type date}
-    }, "en-US")
+    }, "en-US"),
+    // dias até o fim da vigência, contados a partir do dia em que a planilha é atualizada
+    Dias = Table.AddColumn(Tipos, "Dias para vencer", each
+        if [VigenciaFim] = null then null
+        else Duration.Days([VigenciaFim] - Date.From(DateTime.LocalNow())), Int64.Type)
 in
-    Tipos
+    Dias
 
 
 // =====================================================================
@@ -31,9 +36,13 @@ let
         {"ValorContrapartida", type number}, {"ValorEmpenhado", type number},
         {"ValorDesembolsado", type number}, {"ValorSaldoConta", type number},
         {"QtdTA", Int64.Type}, {"QtdProrroga", Int64.Type}
-    }, "en-US")
+    }, "en-US"),
+    // dias até o fim da vigência, contados a partir do dia em que a planilha é atualizada
+    Dias = Table.AddColumn(Tipos, "Dias para vencer", each
+        if [VigenciaFim] = null then null
+        else Duration.Days([VigenciaFim] - Date.From(DateTime.LocalNow())), Int64.Type)
 in
-    Tipos
+    Dias
 
 
 // =====================================================================
@@ -42,11 +51,11 @@ in
 // =====================================================================
 let
     T = Table.SelectColumns(TEDs, {"Instrumento", "NumeroTED", "SiglaRecebedora", "UnidadeRecebedora",
-            "Programa", "Objeto", "SituacaoPlano", "ValorTotal", "VigenciaInicio", "VigenciaFim"}),
+            "Programa", "Objeto", "SituacaoPlano", "ValorTotal", "VigenciaInicio", "VigenciaFim", "Dias para vencer"}),
     T2 = Table.RenameColumns(T, {{"NumeroTED", "Numero"}, {"SiglaRecebedora", "UF ou Sigla"},
             {"UnidadeRecebedora", "Recebedor"}, {"SituacaoPlano", "Situacao"}, {"ValorTotal", "Valor"}}),
     D = Table.SelectColumns(Transferencias, {"Instrumento", "NrConvenio", "UF", "Proponente",
-            "Programa", "Objeto", "Situacao", "ValorGlobal", "VigenciaInicio", "VigenciaFim"}),
+            "Programa", "Objeto", "Situacao", "ValorGlobal", "VigenciaInicio", "VigenciaFim", "Dias para vencer"}),
     D2 = Table.RenameColumns(D, {{"NrConvenio", "Numero"}, {"UF", "UF ou Sigla"},
             {"Proponente", "Recebedor"}, {"ValorGlobal", "Valor"}}),
     Tudo = Table.Combine({T2, D2})
