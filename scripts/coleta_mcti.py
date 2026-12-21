@@ -190,7 +190,13 @@ def coleta_teds():
             'NumeroNS': te.get('tx_numero_ns_termo'),
         })
     regs.sort(key=lambda r: (-(r['AnoPlano'] or 0), r['IdPlanoAcao']))
-    return regs, len(programas)
+    # nomes das ações usadas pelo MCTI, para descrever também as transferências
+    nomes = {}
+    for lista in acoes.values():
+        for cod, desc in lista:
+            if desc:
+                nomes.setdefault(cod, desc)
+    return regs, len(programas), nomes
 
 
 # ---------------------------------------------------------------- discricionárias
@@ -243,7 +249,7 @@ def coleta_discricionarias(pasta, nomes_acao):
             'CodPrograma': prog.get('COD_PROGRAMA', ''),
             'Programa': prog.get('NOME_PROGRAMA', ''),
             'AcaoOrcamentaria': acao,
-            'DescricaoAcao': nomes_acao.get(acao, 'Não informada na fonte' if acao == 'XXXX' else ''),
+            'DescricaoAcao': 'Não informada na fonte' if acao == 'XXXX' else nomes_acao.get(acao, ''),
             'ProgramaPPA': acao_bruta[:4] if len(acao_bruta) == 8 else '',
             'Proponente': prop['NM_PROPONENTE'],
             'CNPJProponente': prop['IDENTIF_PROPONENTE'],
@@ -275,19 +281,6 @@ def coleta_discricionarias(pasta, nomes_acao):
     return regs, len(propostas), data_carga
 
 
-def nomes_das_acoes():
-    """Código -> descrição das ações orçamentárias, a partir da tabela do módulo TED.
-    Quando uma ação teve mais de um nome ao longo dos anos, fica o mais frequente."""
-    contagem = {}
-    for a in api('programa_acao_orcamentaria', select='tx_codigo_acao_orcamentaria,tx_descricao_acao_orcamentaria'):
-        cod = (a['tx_codigo_acao_orcamentaria'] or '').strip().upper()
-        desc = (a['tx_descricao_acao_orcamentaria'] or '').strip()
-        if cod and desc:
-            contagem.setdefault(cod, {})
-            contagem[cod][desc] = contagem[cod].get(desc, 0) + 1
-    return {c: max(d, key=d.get) for c, d in contagem.items()}
-
-
 # ---------------------------------------------------------------- principal
 def main():
     pasta = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix='siconv_')
@@ -295,8 +288,8 @@ def main():
         baixa_zips(pasta)
 
     # tudo é coletado antes de gravar: se uma parte falhar, nenhum arquivo muda
-    teds, n_prog = coleta_teds()
-    transf, n_prop, data_carga = coleta_discricionarias(pasta, nomes_das_acoes())
+    teds, n_prog, nomes_acao = coleta_teds()
+    transf, n_prop, data_carga = coleta_discricionarias(pasta, nomes_acao)
 
     grava_csv('teds.csv', COLUNAS_TED, teds)
     grava_csv('transferencias.csv', COLUNAS_TRANSF, transf)
