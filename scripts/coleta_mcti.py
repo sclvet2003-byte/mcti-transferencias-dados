@@ -31,6 +31,7 @@ from datetime import datetime, timezone, timedelta
 # ---------------------------------------------------------------- configuração
 SIGLAS_TED = ['MCTI']          # unidades descentralizadoras (quem repassa) nos TEDs
 COD_ORGAO_SUP = '24000'        # Ministério da Ciência, Tecnologia e Inovação no SICONV
+ACOES_FILTRO = ['6702', '20UP']  # só estas ações orçamentárias entram; [] = todas
 
 API_TED = 'https://api.transferegov.gestao.gov.br/ted/'
 URL_ZIP = 'https://api-publica.transferegov.gestao.gov.br/downloads/dadosgov/'
@@ -161,6 +162,8 @@ def coleta_teds():
 
     regs = []
     for pl in planos:
+        if ACOES_FILTRO and not any(a[0] in ACOES_FILTRO for a in acoes.get(pl['id_programa'], [])):
+            continue
         pr = programas[pl['id_programa']]
         te = termos.get(pl['id_plano_acao'], {})
         regs.append({
@@ -240,6 +243,8 @@ def coleta_discricionarias(pasta, nomes_acao):
         mod = prop['MODALIDADE'] or prog.get('MODALIDADE_PROGRAMA', '')
         acao_bruta = (prog.get('ACAO_ORCAMENTARIA') or '').strip()   # 8 caracteres: programa PPA + ação
         acao = (acao_bruta[4:] if len(acao_bruta) == 8 else acao_bruta).upper()
+        if ACOES_FILTRO and acao not in ACOES_FILTRO:
+            continue
         regs.append({
             'Instrumento': NOME_MODALIDADE.get(mod, mod.capitalize() or 'Não informado'),
             'NrConvenio': c['NR_CONVENIO'],
@@ -275,7 +280,7 @@ def coleta_discricionarias(pasta, nomes_acao):
             'QtdProrroga': c['QTD_PRORROGA'],
         })
     if not regs:
-        sys.exit(f'Nenhum instrumento do órgão {COD_ORGAO_SUP} encontrado; arquivos mantidos.')
+        sys.exit(f'Nenhum instrumento do órgão {COD_ORGAO_SUP} (ações {ACOES_FILTRO}) encontrado; arquivos mantidos.')
     regs.sort(key=lambda r: (r['DataAssinatura'] or '0000', r['NrConvenio']), reverse=True)
     data_carga = next(linhas_zip(pasta, 'data_carga_siconv'))['data_carga']
     return regs, len(propostas), data_carga
