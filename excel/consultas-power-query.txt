@@ -118,3 +118,24 @@ let
     }, "en-US")
 in
     Tipos
+
+
+// =====================================================================
+// Consulta 7: Emendas impositivas do ano mais recente, uma por linha
+// Nome sugerido: EmendasImpositivas
+// =====================================================================
+let
+    Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/emendas.csv",
+    Fonte = Csv.Document(Web.Contents(Url), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = true]),
+    Tipos = Table.TransformColumnTypes(Cabecalho, {
+        {"Ano", Int64.Type}, {"CodigoEmenda", type text},
+        {"Empenhado", type number}, {"Liquidado", type number}, {"Pago", type number}
+    }, "en-US"),
+    AnoAtual = List.Max(Tipos[Ano]),
+    Filtro = Table.SelectRows(Tipos, each [Ano] = AnoAtual and [Impositiva] = "Sim"),
+    Colunas = Table.SelectColumns(Filtro, {"Ano", "AcaoOrcamentaria", "CodigoEmenda", "TipoEmenda",
+        "Autor", "Localidade", "Empenhado", "Liquidado", "Pago"}),
+    Ordem = Table.Sort(Colunas, {{"AcaoOrcamentaria", Order.Ascending}, {"Empenhado", Order.Descending}})
+in
+    Ordem
