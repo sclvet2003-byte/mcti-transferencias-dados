@@ -6,10 +6,12 @@ Coleta os instrumentos de repasse do MCTI no TransfereGov e grava, em dados/:
   transferencias.csv  Convênios, contratos de repasse, termos de fomento, de colaboração,
                       de parceria e de cooperação com órgão superior 24000 (MCTI),
                       pelos arquivos abertos do módulo de transferências discricionárias
-                      (antigo SICONV). Inclui as unidades vinculadas: veja a coluna Orgao.
+                      (antigo SICONV). Inclui as unidades vinculadas, menos o CNPq: veja a coluna Orgao.
   orcamento.csv       Orçamento das ações do filtro no exercício atual (LOA, atualizado,
                       empenhado, pago e saldos), por unidade orçamentária e grupo de despesa,
                       pelo arquivo Orçamento da Despesa do Portal da Transparência (CGU).
+  emendas.csv         Emendas parlamentares nas ações do filtro (coluna Impositiva: Sim/Não).
+  orcamento_emendas.csv  Por ação do exercício: total e parte de emendas impositivas.
   data_carga.txt      data da carga na fonte e data/hora desta coleta.
 
 Só dados públicos. Dados bancários e endereço do proponente não entram.
@@ -35,6 +37,12 @@ from datetime import datetime, timezone, timedelta
 SIGLAS_TED = ['MCTI']          # unidades descentralizadoras (quem repassa) nos TEDs
 COD_ORGAO_SUP = '24000'        # Ministério da Ciência, Tecnologia e Inovação no SICONV
 ACOES_FILTRO = ['6702', '20UP']  # só estas ações orçamentárias entram; [] = todas
+
+# unidades que não entram: CNPq (24201 = código no orçamento; 20501 = código no SICONV)
+UOS_EXCLUIDAS = ['24201']
+ORGAOS_EXCLUIDOS_SICONV = ['20501']
+# emendas de execução obrigatória: individuais e de bancada (as de comissão não são)
+TIPOS_IMPOSITIVOS = ('emenda individual', 'emenda de bancada')
 
 API_TED = 'https://api.transferegov.gestao.gov.br/ted/'
 URL_ZIP = 'https://api-publica.transferegov.gestao.gov.br/downloads/dadosgov/'
@@ -230,7 +238,7 @@ NOME_MODALIDADE = {
 def coleta_discricionarias(pasta, nomes_acao):
     propostas = {}
     for p in linhas_zip(pasta, 'siconv_proposta'):
-        if p['COD_ORGAO_SUP'] == COD_ORGAO_SUP:
+        if p['COD_ORGAO_SUP'] == COD_ORGAO_SUP and p['COD_ORGAO'] not in ORGAOS_EXCLUIDOS_SICONV:
             propostas[p['ID_PROPOSTA']] = p
 
     prog_da_proposta = {}
@@ -352,7 +360,7 @@ def coleta_orcamento():
     with zipfile.ZipFile(destino) as z:
         with z.open(z.namelist()[0]) as bruto:
             for c in csv.reader(io.TextIOWrapper(bruto, encoding='latin-1', newline=''), delimiter=';'):
-                if len(c) < 25 or c[1] != COD_ORGAO_SUP:
+                if len(c) < 25 or c[1] != COD_ORGAO_SUP or c[5].strip() in UOS_EXCLUIDAS:
                     continue
                 acao = c[13].strip().upper()
                 if ACOES_FILTRO and acao not in ACOES_FILTRO:
@@ -387,7 +395,7 @@ def coleta_orcamento():
 COLUNAS_EMENDAS = ['Ano', 'CodigoEmenda', 'NumeroEmenda', 'TipoEmenda', 'Autor', 'Localidade', 'UF',
                    'Municipio', 'CodPrograma', 'Programa', 'AcaoOrcamentaria', 'DescricaoAcao',
                    'Empenhado', 'Liquidado', 'Pago', 'RestosAPagarInscritos',
-                   'RestosAPagarCancelados', 'RestosAPagarPagos']
+                   'RestosAPagarCancelados', 'RestosAPagarPagos', 'Impositiva']
 
 
 def _norm(t):
@@ -466,6 +474,7 @@ def coleta_emendas():
                     continue
                 r = {k: (e.get(c) or '').strip() if c else '' for k, c in col.items()}
                 r['AcaoOrcamentaria'] = acao
+                r['Impositiva'] = 'Sim' if _norm(r['TipoEmenda']).startswith(TIPOS_IMPOSITIVOS) else 'Não'
                 for k in valores:
                     r[k] = round(valor_br(r[k]), 2) if r[k] else 0.0
                 regs.append(r)
@@ -473,6 +482,41 @@ def coleta_emendas():
     regs.sort(key=lambda r: r['Ano'], reverse=True)
     return regs
 
+
+# ---------------------------------------------------------------- orçamento x emendas impositivas
+COLUNAS_ORC_EM = ['Exercicio', 'AcaoOrcamentaria', 'DescricaoAcao', 'OrcamentoAtualizado',
+                  'Empenhado', 'Pago', 'QtdEmendasImpositivas', 'EmpenhadoEmendasImpositivas',
+                  'PagoEmendasImpositivas', 'PercEmpenhadoEmendas']
+
+def resume_impositivas(orc, emendas):
+    """Por ação do exercício: total da ação e a parte executada por emendas impositivas.
+    O arquivo de emendas não traz a unidade orçamentária nem o valor autorizado na LOA."""
+    acoes = {}
+    for o in orc:
+        a = acoes.setdefault((o['Exercicio'], o['AcaoOrcamentaria']), {
+            'Exercicio': o['Exercicio'], 'AcaoOrcamentaria': o['AcaoOrcamentaria'],
+            'DescricaoAcao': o['DescricaoAcao'], 'OrcamentoAtualizado': 0.0, 'Empenhado': 0.0,
+            'Pago': 0.0, 'EmpenhadoEmendasImpositivas': 0.0, 'PagoEmendasImpositivas': 0.0,
+            'codigos': set()})
+        for k in ('OrcamentoAtualizado', 'Empenhado', 'Pago'):
+            a[k] += o[k]
+    for e in emendas:
+        a = acoes.get((e['Ano'], e['AcaoOrcamentaria']))
+        if a is None or e['Impositiva'] != 'Sim':
+            continue
+        a['codigos'].add(e['CodigoEmenda'])
+        a['EmpenhadoEmendasImpositivas'] += e['Empenhado']
+        a['PagoEmendasImpositivas'] += e['Pago']
+    regs = []
+    for a in acoes.values():
+        a['QtdEmendasImpositivas'] = len(a['codigos'])
+        a['PercEmpenhadoEmendas'] = (round(a['EmpenhadoEmendasImpositivas'] / a['Empenhado'] * 100, 1)
+                                     if a['Empenhado'] else '')
+        for k in ('OrcamentoAtualizado', 'Empenhado', 'Pago',
+                  'EmpenhadoEmendasImpositivas', 'PagoEmendasImpositivas'):
+            a[k] = round(a[k], 2)
+        regs.append(a)
+    return sorted(regs, key=lambda r: r['AcaoOrcamentaria'])
 
 # ---------------------------------------------------------------- principal
 def main():
@@ -487,6 +531,7 @@ def main():
     grava_csv('teds.csv', COLUNAS_TED, teds)
     grava_csv('transferencias.csv', COLUNAS_TRANSF, transf)
     # o orçamento vem de outra fonte (CGU): se ela falhar, os outros arquivos seguem
+    orc, em = [], []
     try:
         orc = coleta_orcamento()
         if orc:
@@ -501,6 +546,8 @@ def main():
         aviso_em = f'emendas: {len(em)} linhas'
     except (OSError, zipfile.BadZipFile, IndexError) as erro:
         aviso_em = f'emendas não atualizadas ({erro}); arquivo anterior mantido'
+    if orc and em:
+        grava_csv('orcamento_emendas.csv', COLUNAS_ORC_EM, resume_impositivas(orc, em))
     agora = datetime.now(timezone(timedelta(hours=-3))).strftime('%Y-%m-%d %H:%M')
     with open(os.path.join(PASTA, 'data_carga.txt'), 'w', encoding='utf-8') as f:
         f.write(f'coleta: {agora} (Brasília)\ncarga do SICONV na fonte: {data_carga}\n')
