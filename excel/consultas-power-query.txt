@@ -35,7 +35,7 @@ let
         {"ValorGlobal", type number}, {"ValorRepasse", type number},
         {"ValorContrapartida", type number}, {"ValorEmpenhado", type number},
         {"ValorDesembolsado", type number}, {"ValorSaldoConta", type number},
-        {"QtdTA", Int64.Type}, {"QtdProrroga", Int64.Type}
+        {"QtdTA", Int64.Type}, {"QtdProrroga", Int64.Type}, {"ValorEmendas", type number}
     }, "en-US"),
     // dias até o fim da vigência, contados a partir do dia em que a planilha é atualizada
     Dias = Table.AddColumn(Tipos, "Dias para vencer", each
@@ -77,6 +77,26 @@ let
         {"Empenhado", type number}, {"Pago", type number},
         {"SaldoAEmpenhar", type number}, {"EmpenhadoAPagar", type number},
         {"PercEmpenhado", type number}, {"PercPago", type number}
+    }, "en-US")
+in
+    Tipos
+
+
+// =====================================================================
+// Consulta 5: Emendas parlamentares executadas nas ações do filtro
+// Fonte: Emendas Parlamentares do Portal da Transparência (CGU), todos os anos
+// Para saber quais convênios/termos vieram de emenda, use as colunas
+// Emenda, NrEmendas, Parlamentares e ValorEmendas da consulta Transferencias.
+// =====================================================================
+let
+    Url = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/emendas.csv",
+    Fonte = Csv.Document(Web.Contents(Url), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = true]),
+    Tipos = Table.TransformColumnTypes(Cabecalho, {
+        {"Ano", Int64.Type},
+        {"Empenhado", type number}, {"Liquidado", type number}, {"Pago", type number},
+        {"RestosAPagarInscritos", type number}, {"RestosAPagarCancelados", type number},
+        {"RestosAPagarPagos", type number}
     }, "en-US")
 in
     Tipos
