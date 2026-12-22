@@ -39,11 +39,15 @@ ACOES_FILTRO = ['6702', '20UP']  # só estas ações orçamentárias entram; [] 
 API_TED = 'https://api.transferegov.gestao.gov.br/ted/'
 URL_ZIP = 'https://api-publica.transferegov.gestao.gov.br/downloads/dadosgov/'
 ARQUIVOS = ['siconv_programa', 'siconv_programa_proposta', 'siconv_proposta',
-            'siconv_convenio', 'data_carga_siconv']
+            'siconv_convenio', 'siconv_emenda', 'data_carga_siconv']
 PASTA = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'dados')
 UA = {'User-Agent': 'mcti-transferencias-dados'}
 URL_ORCAMENTO = ('https://dadosabertos-download.cgu.gov.br/PortalDaTransparencia/saida/'
                  'orcamento-despesa/{ano}_OrcamentoDespesa.zip')
+URLS_EMENDAS = [
+    'https://dadosabertos-download.cgu.gov.br/PortalDaTransparencia/saida/emendas-parlamentares/EmendasParlamentares.zip',
+    'https://portaldatransparencia.gov.br/download-de-dados/emendas-parlamentares/UNICO',
+]
 
 
 # ---------------------------------------------------------------- utilidades
@@ -213,7 +217,8 @@ COLUNAS_TRANSF = ['Instrumento', 'NrConvenio', 'NrProposta', 'Orgao', 'CodOrgao'
                   'Objeto', 'Situacao', 'Subsituacao', 'InstrumentoAtivo', 'NrProcesso',
                   'DataAssinatura', 'DataPublicacao', 'VigenciaInicio', 'VigenciaFim',
                   'ValorGlobal', 'ValorRepasse', 'ValorContrapartida', 'ValorEmpenhado',
-                  'ValorDesembolsado', 'ValorSaldoConta', 'QtdTA', 'QtdProrroga']
+                  'ValorDesembolsado', 'ValorSaldoConta', 'QtdTA', 'QtdProrroga',
+                  'Emenda', 'NrEmendas', 'Parlamentares', 'ValorEmendas']
 
 NOME_MODALIDADE = {
     'CONVENIO': 'Convênio', 'CONTRATO DE REPASSE': 'Contrato de repasse',
@@ -237,6 +242,27 @@ def coleta_discricionarias(pasta, nomes_acao):
     for pg in linhas_zip(pasta, 'siconv_programa'):
         if pg['ID_PROGRAMA'] in precisa:
             programas.setdefault(pg['ID_PROGRAMA'], pg)
+
+    # emendas parlamentares ligadas a cada proposta (arquivo siconv_emenda)
+    emendas = {}
+    try:
+        for e in linhas_zip(pasta, 'siconv_emenda'):
+            if e.get('ID_PROPOSTA') not in propostas:
+                continue
+            d = emendas.setdefault(e['ID_PROPOSTA'], {'nr': [], 'parl': [], 'valor': 0.0})
+            nr = (e.get('NR_EMENDA') or '').strip()
+            parl = (e.get('NOME_PARLAMENTAR') or '').strip()
+            if nr and nr not in d['nr']:
+                d['nr'].append(nr)
+            if parl and parl not in d['parl']:
+                d['parl'].append(parl)
+            v = (e.get('VALOR_REPASSE_EMENDA') or '').replace(',', '.')
+            try:
+                d['valor'] += float(v) if v else 0.0
+            except ValueError:
+                pass
+    except (OSError, KeyError, zipfile.BadZipFile) as erro:
+        print('aviso: siconv_emenda não lido:', erro)
 
     regs, vistos = [], set()
     for c in linhas_zip(pasta, 'siconv_convenio'):
@@ -283,6 +309,10 @@ def coleta_discricionarias(pasta, nomes_acao):
             'ValorSaldoConta': numero_br(c['VL_SALDO_CONTA']),
             'QtdTA': c['QTD_TA'],
             'QtdProrroga': c['QTD_PRORROGA'],
+            'Emenda': 'Sim' if c['ID_PROPOSTA'] in emendas else 'Não',
+            'NrEmendas': ' / '.join(emendas.get(c['ID_PROPOSTA'], {}).get('nr', [])),
+            'Parlamentares': ' / '.join(emendas.get(c['ID_PROPOSTA'], {}).get('parl', [])),
+            'ValorEmendas': round(emendas[c['ID_PROPOSTA']]['valor'], 2) if c['ID_PROPOSTA'] in emendas else '',
         })
     if not regs:
         sys.exit(f'Nenhum instrumento do órgão {COD_ORGAO_SUP} (ações {ACOES_FILTRO}) encontrado; arquivos mantidos.')
@@ -353,6 +383,97 @@ def coleta_orcamento():
     return regs
 
 
+# ---------------------------------------------------------------- emendas (Portal da Transparência)
+COLUNAS_EMENDAS = ['Ano', 'CodigoEmenda', 'NumeroEmenda', 'TipoEmenda', 'Autor', 'Localidade', 'UF',
+                   'Municipio', 'CodPrograma', 'Programa', 'AcaoOrcamentaria', 'DescricaoAcao',
+                   'Empenhado', 'Liquidado', 'Pago', 'RestosAPagarInscritos',
+                   'RestosAPagarCancelados', 'RestosAPagarPagos']
+
+
+def _norm(t):
+    import unicodedata
+    t = unicodedata.normalize('NFKD', t or '').encode('ascii', 'ignore').decode().lower()
+    return ' '.join(t.replace('_', ' ').split())
+
+
+def _coluna(cab, *partes, evita=()):
+    """Acha a coluna cujo nome contém todas as partes (sem acento, minúsculas)."""
+    for c in cab:
+        n = _norm(c)
+        if all(p in n for p in partes) and not any(x in n for x in evita):
+            return c
+    return None
+
+
+def coleta_emendas():
+    """Emendas parlamentares executadas nas ações do filtro (arquivo único do Portal)."""
+    destino = os.path.join(tempfile.mkdtemp(prefix='em_'), 'em.zip')
+    for url in URLS_EMENDAS:
+        try:
+            with abre(url, timeout=600) as resp, open(destino, 'wb') as f:
+                while bloco := resp.read(1 << 20):
+                    f.write(bloco)
+            zipfile.ZipFile(destino).close()
+            break
+        except (OSError, zipfile.BadZipFile):
+            continue
+    else:
+        raise OSError('arquivo de emendas parlamentares indisponível')
+
+    with zipfile.ZipFile(destino) as z:
+        nome = [n for n in z.namelist() if n.lower().endswith('.csv')][0]
+        amostra = z.open(nome).read(1 << 20)
+        try:
+            amostra.decode('utf-8')
+            cod = 'utf-8-sig'
+        except UnicodeDecodeError:
+            cod = 'latin-1'
+        with z.open(nome) as bruto:
+            leitor = csv.DictReader(io.TextIOWrapper(bruto, encoding=cod, newline=''), delimiter=';')
+            cab = leitor.fieldnames or []
+            print('emendas: colunas da fonte =', cab)
+            col = {
+                'Ano': next((c for c in cab if _norm(c).startswith('ano')), None),
+                'CodigoEmenda': _coluna(cab, 'codigo', 'emenda', evita=('autor',)),
+                'NumeroEmenda': _coluna(cab, 'numero', 'emenda'),
+                'TipoEmenda': _coluna(cab, 'tipo', 'emenda'),
+                'Autor': _coluna(cab, 'nome', 'autor') or _coluna(cab, 'autor', evita=('codigo',)),
+                'Localidade': _coluna(cab, 'localidade'),
+                'UF': _coluna(cab, 'uf', evita=('codigo',)),
+                'Municipio': _coluna(cab, 'municipio', evita=('codigo',)),
+                'CodPrograma': _coluna(cab, 'codigo', 'programa'),
+                'Programa': _coluna(cab, 'nome', 'programa'),
+                'AcaoOrcamentaria': _coluna(cab, 'codigo', 'acao'),
+                'DescricaoAcao': _coluna(cab, 'nome', 'acao'),
+                'Empenhado': _coluna(cab, 'valor', 'empenhado'),
+                'Liquidado': _coluna(cab, 'valor', 'liquidado'),
+                'Pago': _coluna(cab, 'valor', 'pago', evita=('restos',)),
+                'RestosAPagarInscritos': _coluna(cab, 'restos', 'inscrit'),
+                'RestosAPagarCancelados': _coluna(cab, 'restos', 'cancelad'),
+                'RestosAPagarPagos': _coluna(cab, 'restos', 'pagos'),
+            }
+            col_orgao = _coluna(cab, 'orgao', evita=('nome',))
+            if not col['AcaoOrcamentaria']:
+                raise OSError('coluna de ação não encontrada no arquivo de emendas')
+            valores = ('Empenhado', 'Liquidado', 'Pago', 'RestosAPagarInscritos',
+                       'RestosAPagarCancelados', 'RestosAPagarPagos')
+            regs = []
+            for e in leitor:
+                acao = (e.get(col['AcaoOrcamentaria']) or '').strip().upper()
+                if ACOES_FILTRO and acao not in ACOES_FILTRO:
+                    continue
+                if col_orgao and (e.get(col_orgao) or '').strip()[:2] not in ('24', ''):
+                    continue
+                r = {k: (e.get(c) or '').strip() if c else '' for k, c in col.items()}
+                r['AcaoOrcamentaria'] = acao
+                for k in valores:
+                    r[k] = round(valor_br(r[k]), 2) if r[k] else 0.0
+                regs.append(r)
+    regs.sort(key=lambda r: (r['Ano'], r['AcaoOrcamentaria'], -r['Empenhado']), reverse=False)
+    regs.sort(key=lambda r: r['Ano'], reverse=True)
+    return regs
+
+
 # ---------------------------------------------------------------- principal
 def main():
     pasta = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix='siconv_')
@@ -373,6 +494,13 @@ def main():
         aviso_orc = f'orçamento: {len(orc)} linhas'
     except (OSError, zipfile.BadZipFile) as erro:
         aviso_orc = f'orçamento não atualizado ({erro}); arquivo anterior mantido'
+    try:
+        em = coleta_emendas()
+        if em:
+            grava_csv('emendas.csv', COLUNAS_EMENDAS, em)
+        aviso_em = f'emendas: {len(em)} linhas'
+    except (OSError, zipfile.BadZipFile, IndexError) as erro:
+        aviso_em = f'emendas não atualizadas ({erro}); arquivo anterior mantido'
     agora = datetime.now(timezone(timedelta(hours=-3))).strftime('%Y-%m-%d %H:%M')
     with open(os.path.join(PASTA, 'data_carga.txt'), 'w', encoding='utf-8') as f:
         f.write(f'coleta: {agora} (Brasília)\ncarga do SICONV na fonte: {data_carga}\n')
@@ -382,7 +510,9 @@ def main():
         por_tipo[r['Instrumento']] = por_tipo.get(r['Instrumento'], 0) + 1
     print(f'TEDs: {len(teds)} planos em {n_prog} programas | '
           f'discricionárias: {len(transf)} instrumentos de {n_prop} propostas {por_tipo} | '
-          f'carga na fonte: {data_carga} | {aviso_orc}')
+          f'carga na fonte: {data_carga} | {aviso_orc} | {aviso_em}')
+    com_emenda = sum(1 for r in transf if r['Emenda'] == 'Sim')
+    print(f'transferências com emenda: {com_emenda}')
 
 
 if __name__ == '__main__':
