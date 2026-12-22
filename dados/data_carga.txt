@@ -1,2 +1,2 @@
-coleta: 2026-12-22 16:24 (Brasília)
+coleta: 2026-12-22 17:07 (Brasília)
 carga do SICONV na fonte: 22/12/2026 06:33:30
