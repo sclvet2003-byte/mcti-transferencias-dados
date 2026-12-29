@@ -139,3 +139,104 @@ let
     Ordem = Table.Sort(Colunas, {{"AcaoOrcamentaria", Order.Ascending}, {"Empenhado", Order.Descending}})
 in
     Ordem
+
+
+// =====================================================================
+// Consulta 8: TEDs, transferências e emendas numa aba só, sem repetidos
+// Nome sugerido: Tudo. Não depende das outras consultas.
+// =====================================================================
+let
+    Base = "https://raw.githubusercontent.com/sclvet2003-byte/mcti-transferencias-dados/main/dados/",
+    Ler = (arquivo as text) as list =>
+        let
+            Fonte = Csv.Document(Web.Contents(Base & arquivo), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+            Cabecalho = Table.PromoteHeaders(Fonte, [PromoteAllScalars = false]),
+            Vazios = Table.ReplaceValue(Cabecalho, "", null, Replacer.ReplaceValue, Table.ColumnNames(Cabecalho))
+        in
+            List.Buffer(Table.ToRecords(Vazios)),
+    Num = (v) => if v = null then null else Number.FromText(v, "en-US"),
+    Data = (v) => if v = null then null else Date.FromText(v, "en-US"),
+    Siglas = [ACRE = "AC", ALAGOAS = "AL", AMAPÁ = "AP", AMAZONAS = "AM", BAHIA = "BA", CEARÁ = "CE",
+        #"DISTRITO FEDERAL" = "DF", #"ESPÍRITO SANTO" = "ES", GOIÁS = "GO", MARANHÃO = "MA",
+        #"MATO GROSSO" = "MT", #"MATO GROSSO DO SUL" = "MS", #"MINAS GERAIS" = "MG", PARÁ = "PA",
+        PARAÍBA = "PB", PARANÁ = "PR", PERNAMBUCO = "PE", PIAUÍ = "PI", #"RIO DE JANEIRO" = "RJ",
+        #"RIO GRANDE DO NORTE" = "RN", #"RIO GRANDE DO SUL" = "RS", RONDÔNIA = "RO", RORAIMA = "RR",
+        #"SANTA CATARINA" = "SC", #"SÃO PAULO" = "SP", SERGIPE = "SE", TOCANTINS = "TO"],
+
+    Transf = Ler("transferencias.csv"),
+    EmBruta = Ler("emendas.csv"),
+    // o SICONV usa só os 8 últimos dígitos do código da emenda
+    Em = List.Buffer(List.Transform(List.Positions(EmBruta), (i) => EmBruta{i} & [
+        Id = i, Final = Text.End(EmBruta{i}[CodigoEmenda], 8), Emp = Num(EmBruta{i}[Empenhado])])),
+
+    // emendas de cada convênio/termo: mesmo número e ação; se houver mais de um ano, vale o da proposta
+    Ligadas = (t) => List.Combine(List.Transform(Text.Split(t[NrEmendas], " / "), (n) =>
+        let
+            Cand = List.Select(Em, (e) => e[Final] = n and e[AcaoOrcamentaria] = t[AcaoOrcamentaria]),
+            Anos = List.Distinct(List.Transform(Cand, (e) => e[Ano]))
+        in
+            if List.Count(Anos) > 1 then List.Select(Cand, (e) => e[Ano] = Text.End(t[NrProposta], 4)) else Cand)),
+    Partes = List.Buffer(List.Combine(List.Transform(Transf, (t) =>
+        if t[NrEmendas] = null then {} else
+        let
+            Es = Ligadas(t),
+            Soma = List.Sum({0} & List.Transform(Es, (e) => e[Emp])),
+            V = if t[ValorEmendas] = null then 0 else Num(t[ValorEmendas])
+        in
+            List.Transform(Es, (e) => [Id = e[Id], Parte = if Soma = 0 then 0 else V * e[Emp] / Soma,
+                Dividida = List.Count(Es) > 1])))),
+    // tira a emenda que já está toda em convênio/termo; da parcial, deixa só o saldo
+    EmSaldo = List.Transform(Em, (e) =>
+        let
+            P = List.Select(Partes, (x) => x[Id] = e[Id])
+        in
+            e & [Ligada = List.Count(P) > 0, Saldo = e[Emp] - List.Sum({0} & List.Transform(P, (x) => x[Parte])),
+                Estimado = List.AnyTrue(List.Transform(P, (x) => x[Dividida]))]),
+    EmUnicas = List.Select(EmSaldo, (e) => not (e[Ligada] and e[Saldo] < 1)),
+
+    TED = List.Transform(Ler("teds.csv"), (r) => [
+        Origem = "TED", Tipo = "TED",
+        Numero = if r[NumeroTED] = null then "Plano " & r[IdPlanoAcao] else r[NumeroTED],
+        Ano = Num(r[AnoPlano]), Acao = r[AcaoOrcamentaria],
+        Recebedor = if r[SiglaRecebedora] = null then r[UnidadeRecebedora] else r[SiglaRecebedora],
+        Parlamentar = null, UF = null, Objeto = r[Objeto], Situacao = r[SituacaoPlano],
+        Valor = Num(r[ValorTotal]), Pago = null,
+        VigenciaInicio = Data(r[VigenciaInicio]), VigenciaFim = Data(r[VigenciaFim]),
+        NrEmendas = null, Impositiva = null]),
+
+    Transferencia = List.Transform(Transf, (r) => [
+        Origem = "Transferência", Tipo = r[Instrumento], Numero = r[NrConvenio],
+        Ano = if r[DataAssinatura] = null then Num(Text.End(r[NrProposta], 4)) else Date.Year(Data(r[DataAssinatura])),
+        Acao = r[AcaoOrcamentaria], Recebedor = r[Proponente],
+        Parlamentar = r[Parlamentares], UF = r[UF], Objeto = r[Objeto], Situacao = r[Situacao],
+        Valor = Num(r[ValorGlobal]), Pago = Num(r[ValorDesembolsado]),
+        VigenciaInicio = Data(r[VigenciaInicio]), VigenciaFim = Data(r[VigenciaFim]),
+        NrEmendas = r[NrEmendas], Impositiva = null]),
+
+    Emenda = List.Transform(EmUnicas, (r) => [
+        Origem = "Emenda", Tipo = r[TipoEmenda], Numero = r[CodigoEmenda],
+        Ano = Num(r[Ano]), Acao = r[AcaoOrcamentaria], Recebedor = null,
+        Parlamentar = r[Autor],
+        UF = if r[UF] = null then null else Record.FieldOrDefault(Siglas, r[UF], null),
+        Objeto = null,
+        Situacao = if not r[Ligada] then "Sem convênio ou termo na lista"
+            else if r[Estimado] then "Saldo fora de convênio ou termo (estimado)"
+            else "Saldo fora de convênio ou termo",
+        Valor = Number.Round(r[Saldo], 2),
+        Pago = if r[Ligada] then null else Num(r[Pago]) + Num(r[RestosAPagarPagos]),
+        VigenciaInicio = null, VigenciaFim = null,
+        NrEmendas = r[Final], Impositiva = r[Impositiva]]),
+
+    Tudo = Table.FromRecords(TED & Transferencia & Emenda),
+    Tipos = Table.TransformColumnTypes(Tudo, {
+        {"Origem", type text}, {"Tipo", type text}, {"Numero", type text}, {"Ano", Int64.Type},
+        {"Acao", type text}, {"Recebedor", type text}, {"Parlamentar", type text}, {"UF", type text},
+        {"Objeto", type text}, {"Situacao", type text}, {"Valor", type number}, {"Pago", type number},
+        {"VigenciaInicio", type date}, {"VigenciaFim", type date},
+        {"NrEmendas", type text}, {"Impositiva", type text}
+    }),
+    Dias = Table.AddColumn(Tipos, "Dias para vencer", each
+        if [VigenciaFim] = null then null
+        else Duration.Days([VigenciaFim] - Date.From(DateTime.LocalNow())), Int64.Type)
+in
+    Dias
